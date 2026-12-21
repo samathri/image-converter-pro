@@ -2733,3 +2733,52 @@ button.roll-meter:hover {
   padding: 16px 32px;
   text-decoration: none;
 }
+
+/* Small phones: the name is always two tidy lines ("Image Converter" / "Pro"),
+   never three, and the header buttons shrink a little to make room. */
+@media (max-width: 380px) {
+  .brand {
+    gap: 7px;
+  }
+
+  .brand-mark {
+    width: 30px;
+    height: 30px;
+  }
+
+  .brand h1 {
+    font-size: 13px;
+    white-space: nowrap;
+  }
+
+  .brand-pro {
+    display: block;
+  }
+
+  .topbar-actions .roll-meter,
+  .topbar-actions .signin-btn,
+  .topbar-actions .icon-btn {
+    height: 34px;
+  }
+
+  .topbar-actions .signin-btn,
+  .topbar-actions .icon-btn {
+    width: 34px;
+  }
+}
+
+/* Touch screens: no mouse, drag and drop or Ctrl+V, so the upload hint
+   just says to tap. */
+.hint-touch {
+  display: none;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .hint-mouse {
+    display: none;
+  }
+
+  .hint-touch {
+    display: inline;
+  }
+}

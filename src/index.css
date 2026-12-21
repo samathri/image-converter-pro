@@ -123,3 +123,13 @@ button {
     transform: translateY(8px) scale(0.97);
   }
 }
+
+/* iPhone Safari zooms the page into any text box with text under 16px.
+   On phones, every text box uses 16px (larger ones keep their size). */
+@media (max-width: 760px) {
+  input:not([type="file"]):not([type="checkbox"]):not([type="radio"]):not(#target-size),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}

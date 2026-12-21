@@ -816,7 +816,9 @@ export default function App() {
         <div className="brand">
           <span className="brand-mark">{Icon.aperture}</span>
           <div>
-            <h1>Image Converter Pro</h1>
+            <h1>
+              Image Converter <span className="brand-pro">Pro</span>
+            </h1>
             <p>Convert · Compress · Download · Optimize</p>
           </div>
         </div>
@@ -974,8 +976,13 @@ export default function App() {
               </h2>
               <p>
                 JPG, PNG, WEBP or AVIF. Add as many as you like:{" "}
-                <u>browse your computer</u>, drop them here, or{" "}
-                <PasteLink onFiles={addFiles} onMessage={pasteMessage} /> (Ctrl+V).
+                <span className="hint-mouse">
+                  <u>browse your computer</u>, drop them here, or{" "}
+                  <PasteLink onFiles={addFiles} onMessage={pasteMessage} /> (Ctrl+V).
+                </span>
+                <span className="hint-touch">
+                  <u>tap here</u> to choose photos from your phone.
+                </span>
               </p>
             </div>
 
