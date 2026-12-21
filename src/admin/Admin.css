@@ -1427,3 +1427,20 @@ button.stat:hover {
     font-size: 10px;
   }
 }
+
+/* Phones and tablets: "Open app" and "Sign out" get a finger-sized tap area
+   (44px tall) without looking any bigger. */
+@media (max-width: 900px) {
+  .admin-me {
+    gap: 4px;
+    align-items: center;
+  }
+
+  .admin-me a,
+  .admin-me button {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 7px;
+  }
+}
