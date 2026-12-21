@@ -39,7 +39,11 @@ const PAGES = { convert: "/", names: "/names", create: "/create", removebg: "/re
 const pageFromPath = () => {
   const path = window.location.pathname.replace(/\/+$/, "");
 
-  return Object.keys(PAGES).find((id) => id !== "convert" && PAGES[id] === path) || "convert";
+  if (path === "" || path === "/index.html") return "convert";
+  // Sign-in links (Google, email) come back on their own paths; show the app there.
+  if (/callback|verify/i.test(path)) return "convert";
+
+  return Object.keys(PAGES).find((id) => PAGES[id] === path) || "notfound";
 };
 
 // What to do once someone finishes signing in (kept across Google's redirect).
@@ -877,7 +881,23 @@ export default function App() {
         </div>
       </header>
 
-      {page === "removebg" ? (
+      {page === "notfound" ? (
+        <main className="not-found">
+          <p className="eyebrow">Error 404</p>
+          <h2>This page doesn't exist</h2>
+          <p>The link may be old or mistyped. Everything lives on the pages above.</p>
+          <a
+            href="/"
+            className="develop-btn not-found-btn"
+            onClick={(e) => {
+              e.preventDefault();
+              goTo("convert");
+            }}
+          >
+            <span className="develop-label">Go to the converter {Icon.arrow}</span>
+          </a>
+        </main>
+      ) : page === "removebg" ? (
         <RemoveBgPage
           items={bgItems}
           setItems={setBgItems}
