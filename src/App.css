@@ -2782,3 +2782,41 @@ button.roll-meter:hover {
     display: inline;
   }
 }
+
+/* Tablets upright: the roll meter drops its "1 free roll left" text (still
+   read out by screen readers) so the logo and buttons share one row. */
+@media (min-width: 681px) and (max-width: 899px) {
+  .roll-meter:not(.is-pro) .roll-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+}
+
+/* Tablets sideways: keep the settings panel beside the images, like desktop. */
+@media (min-width: 900px) and (max-width: 1080px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr) 330px;
+  }
+
+  .recipe {
+    position: static;
+  }
+
+  .recipe-card {
+    padding: 22px;
+  }
+}
+
+/* Touch screens: the remove (x) button on each image gets a 42px tap area
+   without looking bigger. */
+@media (hover: none) {
+  .print-remove::before {
+    content: "";
+    position: absolute;
+    inset: -8px;
+  }
+}
