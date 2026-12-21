@@ -1471,20 +1471,20 @@ button.roll-meter:hover {
   font-style: normal;
 }
 
-@media (max-width: 1560px) {
-  .topbar {
-    flex-wrap: wrap;
-  }
+/* Every screen size: the page tabs get their own full-width row under the logo
+   and buttons (the top bar is never wider than 1320px, so one row is too tight). */
+.topbar {
+  flex-wrap: wrap;
+}
 
-  .page-tabs {
-    order: 3;
-    width: 100%;
-  }
+.page-tabs {
+  order: 3;
+  width: 100%;
+}
 
-  .page-tabs a {
-    flex: 1;
-    justify-content: center;
-  }
+.page-tabs a {
+  flex: 1;
+  justify-content: center;
 }
 
 .page-tabs .tab-short {
