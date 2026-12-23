@@ -29,9 +29,12 @@ export function usePasteImages(onFiles, enabled = true) {
     if (!enabled) return;
 
     const onPaste = (e) => {
-      const files = onlyImages(Array.from(e.clipboardData?.files || []));
+      const pasted = Array.from(e.clipboardData?.files || []);
 
-      if (files.length === 0) return; // plain text: let text boxes handle it
+      if (pasted.length === 0) return; // plain text: let text boxes handle it
+
+      // Unsupported files are passed on too, so the page can say why they weren't added.
+      const files = pasted.map((f) => (IMAGE_TYPES.includes(f.type) ? named(f) : f));
 
       e.preventDefault();
       callback.current(files);

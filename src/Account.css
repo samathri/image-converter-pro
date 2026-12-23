@@ -729,3 +729,13 @@
 .step-content {
   grid-template-columns: minmax(0, 1fr);
 }
+
+/* The admin's own transfer instructions; line breaks are kept. */
+.bank-instructions {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}

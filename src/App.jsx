@@ -11,6 +11,7 @@ import RemoveBgPage from "./RemoveBgPage.jsx";
 import { useSession } from "./useSession.js";
 import { usePasteImages } from "./usePasteImages.js";
 import PasteLink from "./PasteLink.jsx";
+import { pickImages } from "./pickImages.js";
 import { downloadFile, fetchJson, formatDate, uploadFile } from "./api.js";
 import "./Account.css";
 
@@ -30,6 +31,10 @@ const PRESETS = [
   { size: 1, unit: "MB" },
   { size: 2, unit: "MB" },
 ];
+
+// Big Pro batches are converted in parts of about this many output files, so
+// each request finishes well within the server's time limit.
+const PART_OUTPUTS = 8;
 
 const ACCEPT = ".jpg,.jpeg,.png,.webp,.avif";
 
@@ -232,6 +237,8 @@ export default function App() {
   // idle | uploading | converting
   const [phase, setPhase] = useState("idle");
   const [progress, setProgress] = useState(0);
+  // { done, total } images while a big batch is converted in parts
+  const [developed, setDeveloped] = useState(null);
   const [notice, setNotice] = useState(null);
   const [account, setAccount] = useState(null);
   // null | "exhausted" | "too-many" | "upgrade"
@@ -490,6 +497,7 @@ export default function App() {
   const freeLimit = account?.maxImages ?? Infinity;
   const outOfFilm = isFree && account.usesLeft === 0;
   const overLimit = isFree && sourceCount > freeLimit;
+  const overProLimit = Boolean(account) && !isFree && sourceCount > freeLimit;
 
   const goTo = (next) => {
     if (next === page) return;
@@ -556,19 +564,24 @@ export default function App() {
   };
 
   const addFiles = (fileList) => {
-    const images = Array.from(fileList)
-      .filter((file) =>
-        /\.(jpe?g|png|webp|avif)$/i.test(file.name)
-      )
-      .map((file) => ({
-        id: nextId++,
-        file,
-        preview: URL.createObjectURL(file),
-      }));
+    const picked = pickImages(fileList);
+    const images = picked.images.map((file) => ({
+      id: nextId++,
+      file,
+      preview: URL.createObjectURL(file),
+    }));
 
     if (images.length > 0) {
       setFiles((current) => [...current, ...images]);
       setNotice(null);
+    }
+
+    if (picked.message) {
+      setNotice({
+        type: "warn",
+        title: images.length > 0 ? "Some files weren't added" : "Nothing was added",
+        text: picked.message,
+      });
     }
   };
 
@@ -660,6 +673,71 @@ export default function App() {
     await clerk.signOut();
   };
 
+  // Converts a big batch part by part, then joins the results into one zip.
+  // A part that fails doesn't lose the others.
+  const convertInParts = async (sources, size, options) => {
+    const parts = [];
+    const failedUrls = [];
+    const failedFiles = [];
+    let lastError = null;
+
+    for (let start = 0; start < sources.length; start += size) {
+      const batch = sources.slice(start, start + size);
+
+      setDeveloped({ done: start, total: sources.length });
+
+      try {
+        const result = await fetchJson("/api/convert", {
+          method: "POST",
+          json: {
+            ...options,
+            part: true,
+            uploads: batch.filter((s) => s.upload).map((s) => s.upload),
+            imageUrls: batch.filter((s) => s.url).map((s) => s.url),
+          },
+        });
+
+        parts.push(result);
+        failedUrls.push(...result.failedUrls);
+        failedFiles.push(...result.failedFiles);
+      } catch (error) {
+        lastError = error;
+
+        if (error.data?.failedFiles || error.data?.failedUrls) {
+          // Nothing in this part could be converted; the server says why.
+          failedFiles.push(...(error.data.failedFiles || []));
+          failedUrls.push(...(error.data.failedUrls || []));
+        } else {
+          const reason = error.status ? error.message : "connection problem, please try again";
+
+          failedFiles.push(...batch.map((s) => ({ name: s.upload?.name || s.url, reason })));
+        }
+      }
+    }
+
+    if (parts.length === 0) throw lastError;
+
+    setDeveloped({ done: sources.length, total: sources.length });
+
+    const failed = { failedUrls, failedFiles };
+
+    try {
+      const bundle = await fetchJson("/api/convert/bundle", {
+        method: "POST",
+        json: { parts: parts.map((p) => p.part) },
+      });
+
+      return { ...bundle, ...failed };
+    } catch {
+      // Too big for one zip (or a network problem): offer the parts instead.
+      return {
+        ...failed,
+        size: parts.reduce((sum, p) => sum + p.size, 0),
+        downloads: parts.map((p, i) => ({ url: p.downloadUrl, filename: `converted-images-${i + 1}.zip` })),
+      };
+    }
+  };
+
   // `limit` lets a free user develop only the first N sources.
   const convertImages = async (limit = Infinity) => {
     const sendFiles = files.slice(0, limit);
@@ -705,6 +783,15 @@ export default function App() {
       return;
     }
 
+    if (overProLimit) {
+      setNotice({
+        type: "error",
+        title: `Up to ${freeLimit} images at a time`,
+        text: `You've added ${sourceCount}. Remove ${sourceCount - freeLimit}, then develop the rest in a second batch.`,
+      });
+      return;
+    }
+
     setPaywall(null);
 
     setNotice(null);
@@ -735,18 +822,21 @@ export default function App() {
       setProgress(1);
       setPhase("converting");
 
-      const result = await fetchJson("/api/convert", {
-        method: "POST",
-        json: {
-          uploads,
-          imageUrls: sendUrls,
-          formats: selectedFormats,
-          targetSize,
-          sizeUnit,
-        },
-      });
+      const options = { formats: selectedFormats, targetSize, sizeUnit };
+      const sources = [...uploads.map((upload) => ({ upload })), ...sendUrls.map((url) => ({ url }))];
+      const partSize = Math.max(1, Math.floor(PART_OUTPUTS / selectedFormats.length));
 
-      const filename = result.filename;
+      // Free batches are small and use one roll per request, so they're never split.
+      const result =
+        !isFree && sources.length > partSize
+          ? await convertInParts(sources, partSize, options)
+          : await fetchJson("/api/convert", {
+              method: "POST",
+              json: { uploads, imageUrls: sendUrls, ...options },
+            });
+
+      // Usually one file; several only when a big batch couldn't be joined.
+      const downloads = result.downloads || [{ url: result.downloadUrl, filename: result.filename }];
       const failedUrls = result.failedUrls;
       const failedFiles = result.failedFiles || [];
       const updated = await fetchJson("/api/me").catch(() => null);
@@ -766,11 +856,14 @@ export default function App() {
       setNotice({
         type: failedUrls.length + failedFiles.length > 0 ? "warn" : "success",
         title: "Developed!",
-        text: `${filename} (${formatBytes(result.size)}) is ready.${rollsText}`,
+        text:
+          downloads.length === 1
+            ? `${downloads[0].filename} (${formatBytes(result.size)}) is ready.${rollsText}`
+            : `Your images are ready in ${downloads.length} zips (${formatBytes(result.size)}). Download each one.`,
         failedUrls,
         failedFiles,
         // Nothing downloads until the user clicks Download.
-        download: { url: result.downloadUrl, filename },
+        downloads,
       });
     } catch (error) {
       if (error.code === "QUOTA_EXHAUSTED" || error.code === "TOO_MANY_IMAGES") {
@@ -789,6 +882,7 @@ export default function App() {
       });
     } finally {
       setPhase("idle");
+      setDeveloped(null);
     }
   };
 
@@ -1084,6 +1178,18 @@ https://example.com/image3.webp`}
               </div>
             )}
 
+            {overProLimit && (
+              <div className="roll-banner">
+                <span className="roll-banner-icon">{Icon.film}</span>
+                <p>
+                  <strong>Up to {freeLimit} images at a time.</strong>{" "}
+                  You&apos;ve added {sourceCount}
+                  {validUrls.length > 0 ? " (including URLs)" : ""}, so remove{" "}
+                  {sourceCount - freeLimit} to develop this batch.
+                </p>
+              </div>
+            )}
+
             {files.length === 0 ? (
               <div className="sheet-empty">
                 {Array.from({ length: 4 }).map((_, i) => (
@@ -1225,13 +1331,18 @@ https://example.com/image3.webp`}
               className={`develop-btn ${busy ? "is-busy" : ""}`}
               onClick={() => convertImages()}
               disabled={busy}
-              style={{ "--p": phase === "converting" ? 1 : progress }}
+              style={{ "--p": phase !== "converting" ? progress : developed ? developed.done / developed.total : 1 }}
             >
               <span className="develop-fill" aria-hidden="true" />
               <span className="develop-label">
                 {phase === "uploading" &&
                   `Uploading ${Math.round(progress * 100)}%`}
-                {phase === "converting" && "Developing…"}
+                {phase === "converting" &&
+                  (!developed
+                    ? "Developing…"
+                    : developed.done < developed.total
+                      ? `Developed ${developed.done} of ${developed.total}…`
+                      : "Packing your zip…")}
                 {phase === "idle" && outOfFilm && (
                   <>{Icon.lock} Get more film</>
                 )}
@@ -1261,15 +1372,16 @@ https://example.com/image3.webp`}
                 <div>
                   <strong>{notice.title}</strong>
                   <p>{notice.text}</p>
-                  {notice.download && (
+                  {notice.downloads?.map((d) => (
                     <button
+                      key={d.url}
                       type="button"
                       className="notice-download"
-                      onClick={() => downloadFile(notice.download.url, notice.download.filename)}
+                      onClick={() => downloadFile(d.url, d.filename)}
                     >
-                      {Icon.download} Download {notice.download.filename}
+                      {Icon.download} Download {d.filename}
                     </button>
-                  )}
+                  ))}
                   {notice.failedFiles?.length > 0 && (
                     <>
                       <p>These images couldn&apos;t be converted:</p>

@@ -4,6 +4,7 @@ import { makeZip } from "./zip.js";
 import ImageViewer from "./ImageViewer.jsx";
 import { usePasteImages } from "./usePasteImages.js";
 import PasteLink from "./PasteLink.jsx";
+import { pickImages } from "./pickImages.js";
 
 const ACCEPT = ".jpg,.jpeg,.png,.webp,.avif";
 
@@ -132,14 +133,11 @@ export default function RemoveBgPage({ items, setItems, account, onLocked, onSen
   const update = (id, patch) => setItems((current) => current.map((i) => (i.id === id ? { ...i, ...patch } : i)));
 
   const addFiles = (fileList) => {
-    const images = Array.from(fileList)
-      .filter((file) => /\.(jpe?g|png|webp|avif)$/i.test(file.name))
-      .map((file) => ({ id: nextId++, file, preview: URL.createObjectURL(file) }));
+    const picked = pickImages(fileList);
+    const images = picked.images.map((file) => ({ id: nextId++, file, preview: URL.createObjectURL(file) }));
 
-    if (images.length > 0) {
-      setItems((current) => [...current, ...images]);
-      setError("");
-    }
+    if (images.length > 0) setItems((current) => [...current, ...images]);
+    if (images.length > 0 || picked.message) setError(picked.message);
   };
 
   usePasteImages(addFiles);

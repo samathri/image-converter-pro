@@ -38,6 +38,48 @@ const MIME_TYPES = {
 // that are done can still be saved and downloaded.
 const CONVERT_TIME_MS = 230_000;
 
+// Joining the parts of a big batch happens in memory, so it has a ceiling.
+const BUNDLE_MAX_BYTES = 400 * 1024 * 1024;
+
+const ALT_TEXT_FILE = "alt-text.csv";
+
+/** A name that's safe on every system but keeps letters from any language. */
+function cleanFilename(name) {
+  // The two joiners (U+200C, U+200D) are part of normal spelling in Sinhala, Persian and others.
+  return path.parse(name).name.normalize("NFC").replace(/[^\p{L}\p{M}\p{N}_.\u200c\u200d-]+/gu, "_") || "image";
+}
+
+/** Adds _1, _2… when a name is taken. Ignores case, as Windows and macOS do. */
+function uniqueName(used, base, extension) {
+  let name = `${base}.${extension}`;
+
+  for (let n = 1; used.has(name.toLowerCase()); n++) name = `${base}_${n}.${extension}`;
+
+  used.add(name.toLowerCase());
+  return name;
+}
+
+/** Zips [{ name, buffer, alt }]. Alt text goes in a CSV, and in each file's zip comment for bundling. */
+function zipOutputs(outputs) {
+  const zip = new AdmZip();
+
+  for (const output of outputs) zip.addFile(output.name, output.buffer, output.alt || "");
+
+  const withAlt = outputs.filter((o) => o.alt);
+
+  if (withAlt.length > 0) {
+    const cell = (v) => `"${String(v).replace(/"/g, '""')}"`;
+    const csv = ["file,alt text", ...withAlt.map((o) => `${cell(o.name)},${cell(o.alt)}`)].join("\r\n");
+
+    // The BOM makes Excel read the file as UTF-8.
+    zip.addFile(ALT_TEXT_FILE, Buffer.from("\ufeff" + csv, "utf8"));
+  }
+
+  return zip.toBuffer();
+}
+
+const resultPrefix = (req) => `results/${req.visitorId}/`;
+
 const app = express();
 
 // Behind Vercel's (or another) proxy, so req.ip is the visitor's address.
@@ -103,8 +145,8 @@ app.post("/api/convert", async (req, res, next) => {
   let reservation = null;
   const startedAt = Date.now();
 
+  // Too many images is an error (see reserveUse), never a silent cut.
   const uploads = (Array.isArray(req.body.uploads) ? req.body.uploads : [])
-    .slice(0, PRO_MAX_IMAGES)
     .map((u) => ({
       pathname: String(u?.pathname || ""),
       name: String(u?.name || "image"),
@@ -123,8 +165,10 @@ app.post("/api/convert", async (req, res, next) => {
 
     const imageUrls = [].concat(req.body.imageUrls || [])
       .map((u) => String(u).trim())
-      .filter(Boolean)
-      .slice(0, PRO_MAX_IMAGES);
+      .filter(Boolean);
+
+    // One part of a bigger batch: always a zip, joined later by /api/convert/bundle.
+    const isPart = req.body.part === true;
 
     const targetSize = Number(req.body.targetSize);
     const targetBytes = req.body.sizeUnit === "MB" ? targetSize * 1024 * 1024 : targetSize * 1024;
@@ -186,7 +230,7 @@ app.post("/api/convert", async (req, res, next) => {
     const failedFiles = [];
 
     for (const file of allFiles) {
-      const filename = path.parse(file.name).name.replace(/[^\w.-]+/g, "_") || "image";
+      const filename = cleanFilename(file.name);
 
       if (Date.now() - startedAt > CONVERT_TIME_MS) {
         failedFiles.push({ name: file.name, reason: "ran out of time, try fewer images at once" });
@@ -210,13 +254,7 @@ app.post("/api/convert", async (req, res, next) => {
       }
 
       for (const { format, buffer } of converted) {
-        let name = `${filename}.${format}`;
-        let n = 1;
-
-        while (usedNames.has(name)) name = `${filename}_${n++}.${format}`;
-
-        usedNames.add(name);
-        outputs.push({ name, buffer, format, alt: file.alt });
+        outputs.push({ name: uniqueName(usedNames, filename, format), buffer, format, alt: file.alt });
       }
     }
 
@@ -236,31 +274,21 @@ app.post("/api/convert", async (req, res, next) => {
     // One result is stored as-is, several are bundled in a zip.
     let result;
 
-    if (outputs.length === 1) {
+    if (outputs.length === 1 && !isPart) {
       const [only] = outputs;
       result = { name: only.name, buffer: only.buffer, type: MIME_TYPES[only.format] };
     } else {
-      const zip = new AdmZip();
-
-      for (const output of outputs) zip.addFile(output.name, output.buffer);
-
-      const withAlt = outputs.filter((o) => o.alt);
-
-      if (withAlt.length > 0) {
-        const cell = (v) => `"${String(v).replace(/"/g, '""')}"`;
-        const csv = ["file,alt text", ...withAlt.map((o) => `${cell(o.name)},${cell(o.alt)}`)].join("\r\n");
-
-        // The BOM makes Excel read the file as UTF-8.
-        zip.addFile("alt-text.csv", Buffer.from("﻿" + csv, "utf8"));
-      }
-
-      result = { name: "converted-images.zip", buffer: zip.toBuffer(), type: "application/zip" };
+      result = { name: "converted-images.zip", buffer: zipOutputs(outputs), type: "application/zip" };
     }
 
-    const stored = await writeFile(`results/${req.visitorId}/${result.name}`, result.buffer, result.type);
+    // Storage paths are plain ASCII; the visitor still gets the real file name.
+    const storageName = result.name.replace(/[^\w.-]+/g, "_").slice(-80);
+    const stored = await writeFile(resultPrefix(req) + storageName, result.buffer, result.type);
 
     res.json({
-      downloadUrl: await downloadUrl(stored),
+      // Parts wait for the rest of the batch, so their links last longer.
+      downloadUrl: await downloadUrl(stored, isPart ? 60 : 15),
+      ...(isPart && { part: stored }),
       filename: result.name,
       size: result.buffer.length,
       failedUrls,
@@ -274,6 +302,55 @@ app.post("/api/convert", async (req, res, next) => {
     deleteFiles(validUploads.map((u) => u.pathname)).catch(() => {});
 
     if (!usingBlob) cleanupTemporaryFiles().catch(() => {});
+  }
+});
+
+// Joins the parts of a big batch (made by /api/convert with part: true) into one zip.
+app.post("/api/convert/bundle", async (req, res, next) => {
+  try {
+    const parts = (Array.isArray(req.body.parts) ? req.body.parts : []).map(String);
+    const valid = parts.every((p) => isSafePathname(p) && p.startsWith(resultPrefix(req)) && p.endsWith(".zip"));
+
+    if (parts.length === 0 || parts.length > PRO_MAX_IMAGES || !valid) {
+      return res.status(400).json({ message: "These results are not valid." });
+    }
+
+    const outputs = [];
+    const usedNames = new Set();
+    let total = 0;
+
+    for (const part of parts) {
+      const buffer = await readFile(part);
+
+      if (!buffer) return res.status(400).json({ message: "Some results have expired. Please convert again." });
+
+      total += buffer.length;
+
+      if (total > BUNDLE_MAX_BYTES) {
+        return res.status(413).json({ message: "The results are too big for one zip." });
+      }
+
+      for (const entry of new AdmZip(buffer).getEntries()) {
+        if (entry.entryName === ALT_TEXT_FILE) continue; // rebuilt below with the final names
+
+        const { name, ext } = path.parse(entry.entryName);
+
+        outputs.push({
+          name: uniqueName(usedNames, name, ext.slice(1)),
+          buffer: entry.getData(),
+          alt: entry.comment,
+        });
+      }
+    }
+
+    const zip = zipOutputs(outputs);
+    const stored = await writeFile(`${resultPrefix(req)}converted-images.zip`, zip, "application/zip");
+
+    res.json({ downloadUrl: await downloadUrl(stored), filename: "converted-images.zip", size: zip.length });
+
+    deleteFiles(parts).catch(() => {});
+  } catch (error) {
+    next(error);
   }
 });
 

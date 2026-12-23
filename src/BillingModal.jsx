@@ -264,6 +264,8 @@ function BankForm({ account, billing, months, total, amountDue, promoCode, onSub
         </div>
       </div>
 
+      {bank.instructions && <p className="bank-instructions">{bank.instructions}</p>}
+
       <h4>Then upload your receipt</h4>
 
       <div className="form-row">

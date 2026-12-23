@@ -787,6 +787,16 @@ function Settings({ settings, onSaved }) {
           {field("accountName", "Account name")}
           {field("accountNumber", "Account number")}
         </div>
+        <label className="form-field">
+          <span>Instructions for buyers (optional)</span>
+          <textarea
+            value={form.instructions ?? ""}
+            onChange={(e) => setForm({ ...form, instructions: e.target.value })}
+            maxLength={1000}
+            rows={3}
+            placeholder="e.g. Use your payment reference as the transfer note."
+          />
+        </label>
       </section>
 
       <PayPalStatus status={settings.paypal} currency={form.currency} />
