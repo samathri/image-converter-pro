@@ -264,6 +264,7 @@ export default function App() {
   );
   const paypalHandled = useRef(false);
   const fileInput = useRef(null);
+  const noticeRef = useRef(null);
   const filesRef = useRef(files);
 
   filesRef.current = files;
@@ -466,6 +467,12 @@ export default function App() {
       ),
     []
   );
+
+  // On phones the message (and its Download button) can land below the screen
+  // or behind the bottom tab bar, so bring it into view.
+  useEffect(() => {
+    if (notice) noticeRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [notice]);
 
   const urlLines = imageUrls
     .split("\n")
@@ -741,6 +748,7 @@ export default function App() {
 
       const filename = result.filename;
       const failedUrls = result.failedUrls;
+      const failedFiles = result.failedFiles || [];
       const updated = await fetchJson("/api/me").catch(() => null);
       let rollsText = "";
 
@@ -756,10 +764,11 @@ export default function App() {
       }
 
       setNotice({
-        type: failedUrls.length > 0 ? "warn" : "success",
+        type: failedUrls.length + failedFiles.length > 0 ? "warn" : "success",
         title: "Developed!",
         text: `${filename} (${formatBytes(result.size)}) is ready.${rollsText}`,
         failedUrls,
+        failedFiles,
         // Nothing downloads until the user clicks Download.
         download: { url: result.downloadUrl, filename },
       });
@@ -968,11 +977,16 @@ export default function App() {
             <div className="drop-copy">
               <span className="eyebrow">Step 01 · Load the film</span>
               <h2>
-                {dragging
-                  ? "Let go to add them"
-                  : files.length
-                    ? "Add more images"
-                    : "Drop your images here"}
+                {dragging ? (
+                  "Let go to add them"
+                ) : files.length ? (
+                  "Add more images"
+                ) : (
+                  <>
+                    <span className="hint-mouse">Drop your images here</span>
+                    <span className="hint-touch">Add your images</span>
+                  </>
+                )}
               </h2>
               <p>
                 JPG, PNG, WEBP or AVIF. Add as many as you like:{" "}
@@ -981,7 +995,7 @@ export default function App() {
                   <PasteLink onFiles={addFiles} onMessage={pasteMessage} /> (Ctrl+V).
                 </span>
                 <span className="hint-touch">
-                  <u>tap here</u> to choose photos from your phone.
+                  <u>tap here</u> to choose photos from your device.
                 </span>
               </p>
             </div>
@@ -1022,6 +1036,7 @@ export default function App() {
             </div>
 
             <textarea
+              className="url-box"
               value={imageUrls}
               onChange={(e) => setImageUrls(e.target.value)}
               spellCheck={false}
@@ -1239,7 +1254,7 @@ https://example.com/image3.webp`}
             </p>
 
             {notice && (
-              <div className={`notice notice-${notice.type}`} role="status">
+              <div ref={noticeRef} className={`notice notice-${notice.type}`} role="status">
                 <span className="notice-icon">
                   {notice.type === "error" ? Icon.alert : Icon.check}
                 </span>
@@ -1254,6 +1269,16 @@ https://example.com/image3.webp`}
                     >
                       {Icon.download} Download {notice.download.filename}
                     </button>
+                  )}
+                  {notice.failedFiles?.length > 0 && (
+                    <>
+                      <p>These images couldn&apos;t be converted:</p>
+                      <ul>
+                        {notice.failedFiles.map((f, i) => (
+                          <li key={i}>{f.name}: {f.reason}</li>
+                        ))}
+                      </ul>
+                    </>
                   )}
                   {notice.failedUrls?.length > 0 && (
                     <>
@@ -1283,7 +1308,11 @@ https://example.com/image3.webp`}
       <footer className="footer">
         {page === "removebg"
           ? "Backgrounds are removed in your browser. Your photos are never uploaded."
-          : "Images are processed on the server and never stored."}
+          : page === "names"
+            ? "Only small previews are sent to the AI. Your photos stay on your device."
+            : page === "convert"
+              ? "Your uploads are deleted right after converting. Results are deleted within about a day."
+              : null}
       </footer>
 
       {paywall && account && (

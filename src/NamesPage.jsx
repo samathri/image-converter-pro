@@ -282,16 +282,21 @@ export default function NamesPage({ items, setItems, fields, setFields, account,
             <h2>{dragging ? "Let go to add them" : "Name your images"}</h2>
             <p>
               AI writes a clear file name and alt text for each photo. Download them renamed,
-              or convert them too. <u>Browse your computer</u>, drop images here, or{" "}
-              <PasteLink onFiles={addFiles} onMessage={setError} /> (Ctrl+V).
+              or convert them too.{" "}
+              <span className="hint-mouse">
+                <u>Browse your computer</u>, drop images here, or{" "}
+                <PasteLink onFiles={addFiles} onMessage={setError} /> (Ctrl+V).
+              </span>
+              <span className="hint-touch">
+                <u>Tap here</u> to choose photos.
+              </span>
             </p>
           </div>
 
           <div className="drop-stack" aria-hidden="true">
-            {stack.length === 0 ? (
-              <div className="drop-empty">{Icon.sparkle}</div>
-            ) : (
-              stack.map((item, i) => (
+            {/* Phones always show the icon; larger screens show the photo stack. */}
+            <div className={`drop-empty ${stack.length ? "has-stack" : ""}`}>{Icon.sparkle}</div>
+            {stack.map((item, i) => (
                 <div
                   key={item.id}
                   className="stack-print"
@@ -302,8 +307,7 @@ export default function NamesPage({ items, setItems, fields, setFields, account,
                 >
                   <img src={item.preview} alt="" />
                 </div>
-              ))
-            )}
+              ))}
           </div>
         </div>
 

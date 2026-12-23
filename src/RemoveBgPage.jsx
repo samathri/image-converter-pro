@@ -280,16 +280,21 @@ export default function RemoveBgPage({ items, setItems, account, onLocked, onSen
             <h2>{dragging ? "Let go to add them" : "Remove backgrounds"}</h2>
             <p>
               AI cuts out the subject and removes everything behind it. It runs in your browser, so your
-              photos are never uploaded. <u>Browse your computer</u>, drop images here, or{" "}
-              <PasteLink onFiles={addFiles} onMessage={setError} /> (Ctrl+V).
+              photos are never uploaded.{" "}
+              <span className="hint-mouse">
+                <u>Browse your computer</u>, drop images here, or{" "}
+                <PasteLink onFiles={addFiles} onMessage={setError} /> (Ctrl+V).
+              </span>
+              <span className="hint-touch">
+                <u>Tap here</u> to choose photos.
+              </span>
             </p>
           </div>
 
           <div className="drop-stack" aria-hidden="true">
-            {stack.length === 0 ? (
-              <div className="drop-empty">{Icon.cutout}</div>
-            ) : (
-              stack.map((item, i) => (
+            {/* Phones always show the icon; larger screens show the photo stack. */}
+            <div className={`drop-empty ${stack.length ? "has-stack" : ""}`}>{Icon.cutout}</div>
+            {stack.map((item, i) => (
                 <div
                   key={item.id}
                   className="stack-print"
@@ -300,8 +305,7 @@ export default function RemoveBgPage({ items, setItems, account, onLocked, onSen
                 >
                   <img src={item.resultUrl || item.preview} alt="" />
                 </div>
-              ))
-            )}
+              ))}
           </div>
         </div>
 

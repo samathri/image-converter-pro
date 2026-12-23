@@ -5,7 +5,7 @@ import express from "express";
 import multer from "multer";
 import AdmZip from "adm-zip";
 import path from "path";
-import { compressToTarget, downloadImage } from "./converter.js";
+import { compressToTarget, downloadImage, prepareImage } from "./converter.js";
 import { identify, getAccount, reserveUse, PRO_MAX_IMAGES } from "./quota.js";
 import { clerkAuth, loadUser } from "./auth.js";
 import { aiEnabled, aiRouter, imageFree, imageMode } from "./ai.js";
@@ -33,6 +33,10 @@ const MIME_TYPES = {
   jpg: "image/jpeg",
   png: "image/png",
 };
+
+// Stop converting before Vercel ends the request (300 seconds), so the images
+// that are done can still be saved and downloaded.
+const CONVERT_TIME_MS = 230_000;
 
 const app = express();
 
@@ -97,6 +101,7 @@ app.use("/api/admin", adminRouter);
 // downloads from URLs. Returns a temporary link to the result.
 app.post("/api/convert", async (req, res, next) => {
   let reservation = null;
+  const startedAt = Date.now();
 
   const uploads = (Array.isArray(req.body.uploads) ? req.body.uploads : [])
     .slice(0, PRO_MAX_IMAGES)
@@ -177,13 +182,34 @@ app.post("/api/convert", async (req, res, next) => {
 
     const outputs = [];
     const usedNames = new Set();
+    // One bad image doesn't stop the others; these are listed in the reply.
+    const failedFiles = [];
 
     for (const file of allFiles) {
       const filename = path.parse(file.name).name.replace(/[^\w.-]+/g, "_") || "image";
 
-      for (const format of formats) {
-        const buffer = await compressToTarget(file.buffer, format, targetBytes);
+      if (Date.now() - startedAt > CONVERT_TIME_MS) {
+        failedFiles.push({ name: file.name, reason: "ran out of time, try fewer images at once" });
+        continue;
+      }
 
+      const converted = [];
+
+      try {
+        const image = await prepareImage(file.buffer);
+
+        for (const format of formats) {
+          converted.push({ format, buffer: await compressToTarget(image, format, targetBytes) });
+        }
+      } catch (error) {
+        console.error("Failed image:", error.message);
+        failedFiles.push({ name: file.name, reason: "damaged or not a real image" });
+        continue;
+      } finally {
+        file.buffer = null; // free the memory before the next image
+      }
+
+      for (const { format, buffer } of converted) {
         let name = `${filename}.${format}`;
         let n = 1;
 
@@ -192,6 +218,19 @@ app.post("/api/convert", async (req, res, next) => {
         usedNames.add(name);
         outputs.push({ name, buffer, format, alt: file.alt });
       }
+    }
+
+    if (outputs.length === 0) {
+      await reservation.release();
+
+      return res.status(400).json({
+        message:
+          failedFiles.length === 1
+            ? `${failedFiles[0].name} couldn't be converted: ${failedFiles[0].reason}.`
+            : "None of these images could be converted. They may be damaged.",
+        failedUrls,
+        failedFiles,
+      });
     }
 
     // One result is stored as-is, several are bundled in a zip.
@@ -225,6 +264,7 @@ app.post("/api/convert", async (req, res, next) => {
       filename: result.name,
       size: result.buffer.length,
       failedUrls,
+      failedFiles,
     });
   } catch (error) {
     await reservation?.release?.().catch(() => {});

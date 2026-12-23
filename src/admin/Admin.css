@@ -1444,3 +1444,16 @@ button.stat:hover {
     padding: 0 7px;
   }
 }
+
+/* Touch screens: "Generate" (promo code) gets a finger-sized tap area. */
+@media (hover: none) and (pointer: coarse) {
+  .admin .link-btn {
+    position: relative;
+  }
+
+  .admin .link-btn::before {
+    content: "";
+    position: absolute;
+    inset: -12px;
+  }
+}

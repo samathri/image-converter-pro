@@ -150,22 +150,46 @@ billingRouter.post("/payments", rejectAdminPayments, async (req, res, next) => {
     // The price (with any discount) is worked out on the server.
     const price = await quote(req.user, months, req.body.promoCode);
 
-    const row = await one(
-      `INSERT INTO payments
-        (user_id, amount, currency, months, transaction_ref, paid_on, note, receipt_file, receipt_type,
-         list_amount, discount_amount, expected_amount, promo_code_id, campaign_id, discount_label, reward_applied)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING *`,
-      [
-        req.user.id, amount, settings.currency, months, transactionRef, paidOn, note || null, receiptPath, type,
-        price.listAmount, price.discount, price.total, price.promoCodeId, price.campaignId, price.discountLabel,
-        price.rewardApplied,
-      ]
-    );
+    const row = await transaction(async (q) => {
+      // Lock this user, so a double click can't record the payment twice.
+      await q("SELECT id FROM users WHERE id = $1 FOR UPDATE", [req.user.id]);
+
+      const [waiting] = await q("SELECT id FROM payments WHERE user_id = $1 AND status = 'pending'", [req.user.id]);
+
+      if (waiting) throw httpError(409, "You already have a payment waiting for review.");
+
+      // One transfer pays for one plan. A rejected payment can be sent again.
+      const [reused] = await q(
+        `SELECT id FROM payments WHERE method = 'bank_transfer' AND status IN ('pending', 'approved')
+         AND lower(transaction_ref) = lower($1) LIMIT 1`,
+        [transactionRef]
+      );
+
+      if (reused) throw httpError(409, "This bank reference has already been used. Please check it and try again.");
+
+      const [created] = await q(
+        `INSERT INTO payments
+          (user_id, amount, currency, months, transaction_ref, paid_on, note, receipt_file, receipt_type,
+           list_amount, discount_amount, expected_amount, promo_code_id, campaign_id, discount_label, reward_applied)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING *`,
+        [
+          req.user.id, amount, settings.currency, months, transactionRef, paidOn, note || null, receiptPath, type,
+          price.listAmount, price.discount, price.total, price.promoCodeId, price.campaignId, price.discountLabel,
+          price.rewardApplied,
+        ]
+      );
+
+      return created;
+    });
 
     res.status(201).json({ payment: paymentView(row) });
   } catch (error) {
     // Don't keep receipts for payments that weren't recorded.
-    if (ownReceipt) await deleteFiles([receiptPath]).catch(() => {});
+    if (ownReceipt) {
+      const kept = await one("SELECT id FROM payments WHERE receipt_file = $1", [receiptPath]).catch(() => true);
+
+      if (!kept) await deleteFiles([receiptPath]).catch(() => {});
+    }
     next(error);
   }
 });

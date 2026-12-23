@@ -3,101 +3,144 @@ import axios from "axios";
 import dns from "dns/promises";
 import net from "net";
 
-function encode(input, format, quality) {
-  const image = sharp(input);
+// Highest quality worth using per format; above this files grow with no visible gain.
+const MAX_QUALITY = { jpeg: 90, webp: 90, avif: 75 };
+const MIN_QUALITY = 10;
+
+const normalFormat = (format) => (format === "jpg" ? "jpeg" : format);
+
+/**
+ * Decodes an image once, so every format and quality step can reuse it.
+ * Applies the camera's rotation (phones store it as a note in the file,
+ * which is lost when converting). Throws if the file isn't a readable image.
+ */
+export async function prepareImage(buffer) {
+  const { format, orientation } = await sharp(buffer).metadata();
+  const { data, info } = await sharp(buffer)
+    .autoOrient()
+    .toColourspace("srgb")
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  return {
+    source: buffer,
+    // sharp calls AVIF files "heif".
+    format: format === "heif" ? "avif" : format,
+    rotated: (orientation || 1) > 1,
+    data,
+    raw: { width: info.width, height: info.height, channels: info.channels },
+  };
+}
+
+function encode(image, format, setting, scale) {
+  let output = sharp(image.data, { raw: image.raw });
+
+  if (scale < 1) {
+    output = output.resize({ width: Math.max(1, Math.round(image.raw.width * scale)) });
+  }
 
   switch (format) {
-    case "jpg":
     case "jpeg":
-      return image
-        .jpeg({
-          quality,
-          mozjpeg: true,
-        })
-        .toBuffer();
+      // JPG has no transparency: use white instead of black behind it.
+      return output.flatten({ background: "#ffffff" }).jpeg({ quality: setting, mozjpeg: true }).toBuffer();
 
     case "webp":
-      return image
-        .webp({
-          quality,
-        })
-        .toBuffer();
+      return output.webp({ quality: setting }).toBuffer();
 
     case "avif":
-      return image
-        .avif({
-          quality,
-        })
-        .toBuffer();
+      // A low effort is many times faster for a slightly larger file.
+      return output.avif({ quality: setting, effort: 2 }).toBuffer();
+
+    case "png":
+      return output.png({ compressionLevel: 9, palette: true, colors: setting, effort: 4 }).toBuffer();
 
     default:
-      throw new Error(
-        `Unsupported format: ${format}`
-      );
+      throw new Error(`Unsupported format: ${format}`);
   }
 }
 
-// Same strategy as the desktop app: PNG reduces palette
-// colors, lossy formats binary-search the quality value.
-export async function compressToTarget(
-  input,
-  format,
-  targetBytes
-) {
-  if (format === "png") {
-    const colorSteps = [256, 128, 64, 32, 16, 8];
-    let output;
+// PNG: fewer colours until it fits.
+async function searchPng(image, targetBytes, scale) {
+  let output;
 
-    for (const colors of colorSteps) {
-      output = await sharp(input)
-        .png({
-          compressionLevel: 9,
-          palette: true,
-          colors,
-        })
-        .toBuffer();
-
-      if (output.length <= targetBytes) {
-        break;
-      }
-    }
-
-    return output;
+  for (const colors of [256, 128, 64, 32, 16]) {
+    output = await encode(image, "png", colors, scale);
+    if (output.length <= targetBytes) return { fits: output };
   }
 
-  let minQuality = 1;
-  let maxQuality = 100;
+  return { smallest: output };
+}
 
-  let bestOutput = null;
-  let bestSize = Infinity;
+// JPEG, WEBP, AVIF: the best quality that fits. Each result says how far off
+// the size is, so this needs a few tries instead of a full binary search.
+async function searchQuality(image, format, targetBytes, scale) {
+  let low = MIN_QUALITY - 1; // highest quality known to fit
+  let high = MAX_QUALITY[format] + 1; // lowest quality known to be too big
+  let quality = MAX_QUALITY[format];
+  let previous = null;
+  let best = null;
+  let smallest = null;
 
-  while (minQuality <= maxQuality) {
-    const quality = Math.floor(
-      (minQuality + maxQuality) / 2
-    );
+  for (let attempt = 0; attempt < 6 && low + 1 < high; attempt++) {
+    const output = await encode(image, format, quality, scale);
+    const distance = Math.log((targetBytes * 0.95) / output.length);
 
-    const output = await encode(
-      input,
-      format,
-      quality
-    );
-
-    if (
-      Math.abs(output.length - targetBytes) <
-      Math.abs(bestSize - targetBytes)
-    ) {
-      bestSize = output.length;
-      bestOutput = output;
-    }
-
-    if (output.length > targetBytes) {
-      maxQuality = quality - 1;
+    if (output.length <= targetBytes) {
+      best = output;
+      low = quality;
+      if (quality === MAX_QUALITY[format] || output.length >= targetBytes * 0.85) break;
     } else {
-      minQuality = quality + 1;
+      smallest = output;
+      high = quality;
+      // Far too big even at the lowest quality: it has to be scaled down.
+      if (quality === MIN_QUALITY) break;
     }
+
+    // File size grows roughly exponentially with quality.
+    let perStep = 25;
+
+    if (previous && previous.quality !== quality) {
+      const slope = (quality - previous.quality) / (Math.log(output.length) - Math.log(previous.size));
+
+      if (slope > 5 && slope < 100) perStep = slope;
+    }
+
+    previous = { quality, size: output.length };
+    quality = Math.min(high - 1, Math.max(low + 1, Math.round(quality + distance * perStep)));
   }
 
-  return bestOutput;
+  return best ? { fits: best } : { smallest };
+}
+
+/**
+ * Compresses a prepared image to at most targetBytes: first by quality (or
+ * colours for PNG), then, if that isn't enough, by making it smaller.
+ */
+export async function compressToTarget(image, wantedFormat, targetBytes) {
+  const format = normalFormat(wantedFormat);
+  const sameFormat = image.format === format;
+  // Never make a file bigger by saving it in the format it already has.
+  const limit = sameFormat ? Math.min(targetBytes, image.source.length) : targetBytes;
+  let scale = 1;
+  let smallest = null;
+
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const result =
+      format === "png"
+        ? await searchPng(image, limit, scale)
+        : await searchQuality(image, format, limit, scale);
+
+    if (result.fits) return result.fits;
+
+    // An already well-compressed file that fits is better left alone.
+    if (sameFormat && !image.rotated && image.source.length <= targetBytes) return image.source;
+
+    smallest = result.smallest || smallest;
+    scale *= Math.min(0.8, Math.sqrt(limit / smallest.length) * 0.95);
+    if (image.raw.width * scale < 16 || image.raw.height * scale < 16) break;
+  }
+
+  return smallest;
 }
 
 function isPrivateAddress(address) {

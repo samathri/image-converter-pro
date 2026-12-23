@@ -561,7 +561,7 @@ export default function CreatePage({ items, setItems, settings, setSettings, acc
               ? "A Pro feature. Everyone can look around; Pro creates the images."
               : freeTier && count > 1
                 ? `Free image service: one image every ${FREE_WAIT} seconds, so ${count} take about ${Math.ceil((count * FREE_WAIT) / 60)} min`
-                : "Ctrl + Enter creates too"}
+                : <span className="hint-mouse">Ctrl + Enter creates too</span>}
           </p>
         </div>
       </aside>

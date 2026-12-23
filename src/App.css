@@ -2820,3 +2820,69 @@ button.roll-meter:hover {
     inset: -8px;
   }
 }
+
+/* Names results: long file names shorten instead of pushing the page wider. */
+.ai-list,
+.ai-fields {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* Phones: each photo's buttons go in a row underneath, so the text gets the width. */
+@media (max-width: 560px) {
+  .ai-row {
+    grid-template-columns: 52px minmax(0, 1fr);
+  }
+
+  .ai-actions {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    justify-content: flex-end;
+  }
+}
+
+/* Keep messages clear of the fixed bottom tab bar when scrolled into view. */
+.notice {
+  scroll-margin: 16px;
+}
+
+@media (max-width: 760px) {
+  .notice {
+    scroll-margin-bottom: calc(88px + env(safe-area-inset-bottom));
+  }
+}
+
+/* Touch screens: finger-sized buttons. */
+@media (hover: none) and (pointer: coarse) {
+  .text-btn,
+  .viewer-zoom {
+    min-height: 40px;
+  }
+
+  .ai-actions button {
+    width: 40px;
+    height: 40px;
+  }
+}
+
+/* Phones: one web address per line, scrolling sideways instead of breaking mid-word. */
+@media (max-width: 760px) {
+  .url-box {
+    overflow-x: auto;
+    white-space: pre;
+  }
+}
+
+/* The Download button wraps a long file name instead of cutting it off. */
+.notice-download {
+  overflow-wrap: anywhere;
+  text-align: left;
+  white-space: normal;
+}
+
+/* Small phones: keep "File names" clear of its checkmark. */
+@media (max-width: 380px) {
+  .names-options .format-tile strong {
+    padding-right: 20px;
+    font-size: 14px;
+  }
+}
